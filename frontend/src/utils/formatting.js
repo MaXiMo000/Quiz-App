@@ -37,7 +37,14 @@ export const formatDate = (date) => {
     year: 'numeric',
     month: 'short',
     day: 'numeric'
-  }).format(new Date(date))
+  }).format(toDate(date))
+}
+
+// A date-only string ("2024-01-15") is a calendar day, not a UTC instant;
+// parse it in local time so it doesn't shift a day west of UTC.
+const toDate = (date) => {
+  const m = typeof date === 'string' && /^(\d{4})-(\d{2})-(\d{2})$/.exec(date)
+  return m ? new Date(+m[1], +m[2] - 1, +m[3]) : new Date(date)
 }
 
 export const truncateText = (text, maxLength) => {

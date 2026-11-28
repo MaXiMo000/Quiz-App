@@ -40,6 +40,7 @@ if (!process.env.RENDER) {
   // File rotation transport
   const fileRotateTransport = new winston.transports.DailyRotateFile({
     filename: "logs/application-%DATE%.log",
+    auditFile: "logs/application-audit.json",
     datePattern: "YYYY-MM-DD",
     zippedArchive: true,
     maxSize: "20m",
