@@ -63,3 +63,20 @@ export const requireAdmin = (req, res, next) => {
     }
     next();
 };
+
+/**
+ * Lets a request through only when the user in the URL is the caller, or the
+ * caller is an admin. `param` names the route parameter that holds the user id.
+ *
+ * Use after verifyToken, which is what populates req.user.
+ */
+export const requireSelfOrAdmin = (param = "id") => (req, res, next) => {
+    if (!req.user) {
+        return res.status(401).json({ message: "Access denied. No token provided." });
+    }
+    if (req.user.role === "admin" || String(req.user.id) === String(req.params[param])) {
+        return next();
+    }
+    logger.warn({ message: "Blocked access to another user's data", userId: req.user.id, path: req.originalUrl });
+    return res.status(403).json({ message: "Access denied." });
+};

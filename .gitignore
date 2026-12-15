@@ -110,3 +110,9 @@ backend/*.log
 # Frontend specific
 frontend/dist/
 frontend/build/
+
+# Local-only material: notes, plans, assistant config
+.dev/
+CLAUDE.md
+CLAUDE.local.md
+.claude/

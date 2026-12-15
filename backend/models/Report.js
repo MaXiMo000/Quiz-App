@@ -3,6 +3,8 @@ import { Schema, model } from "mongoose";
 
 const ReportSchema = new Schema({
     username: { type: String, required: true },
+    /** Owner. Reports saved before this field existed are matched by username. */
+    userId: { type: Schema.Types.ObjectId, ref: "UserQuiz", default: null, index: true },
     quizName:   { type: String, required: true },
     /** Mirrors Quiz.category at submit time — used for dynamic topic bucketing */
     quizCategory: { type: String, default: "" },

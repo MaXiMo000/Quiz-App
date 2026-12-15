@@ -9,7 +9,7 @@ import { getWeeklyXP, getMonthlyXP } from "../controllers/leaderboardController.
 import { runMigration } from "../controllers/migrationController.js";
 import { cleanupEmptyChallenges, cleanupEmptyTournaments } from "../controllers/gamificationController.js";
 import reviewRoutes from "./reviewRoutes.js";
-import { verifyToken } from "../middleware/auth.js";
+import { verifyToken, requireAdmin } from "../middleware/auth.js";
 import cache, { clearCacheByPattern } from "../middleware/cache.js";
 import { aiQuestionLimiter, aiLimiter } from "../middleware/rateLimiting.js";
 
@@ -32,7 +32,7 @@ router.post("/quizzes/:id/generate-questions", verifyToken, aiQuestionLimiter, c
 router.post("/adaptive", verifyToken, aiQuestionLimiter, clearCacheByPattern("/api/quizzes"), generateAdaptiveQuestions);
 
 // Report Routes
-router.get("/reports", verifyToken, cache, getReports);
+router.get("/reports", verifyToken, requireAdmin, cache, getReports);
 router.post("/reports", verifyToken, clearCacheByPattern("/api/reports"), createReport);
 router.get("/reports/user", verifyToken, cache, getReportsUser);
 router.get("/reports/top-scorers", verifyToken, cache, getTopScorers);

@@ -14,6 +14,54 @@ import {
     sendCreated
 } from "../utils/responseHelper.js";
 
+const OPTION_LETTERS = ["A", "B", "C", "D", "E", "F"];
+
+/**
+ * Scores a submission against the quiz's stored answers, using the same formula
+ * as the quiz page: correct / questions in the quiz * totalMarks, to 2 decimals.
+ * Each stored question counts once, so repeating a question earns nothing.
+ * Returns null when the quiz has no questions to grade against.
+ */
+export function gradeAgainstQuiz(quiz, questions) {
+    if (!quiz?.questions?.length) {
+        return null;
+    }
+    const key = (text) => String(text ?? "").trim().toLowerCase();
+    const stored = new Map(quiz.questions.map((q) => [key(q.question), q]));
+    const counted = new Set();
+    let correct = 0;
+    const checked = questions.map((q) => {
+        const k = key(q.questionText);
+        const s = stored.get(k);
+        if (!s) {
+            return q;
+        }
+        if (!counted.has(k)) {
+            counted.add(k);
+            if (q.userAnswer === s.correctAnswer) {
+                correct++;
+            }
+        }
+        const idx = OPTION_LETTERS.indexOf(s.correctAnswer);
+        return { ...q, correctAnswer: s.correctAnswer, correctAnswerText: s.options?.[idx] ?? q.correctAnswerText };
+    });
+    const total = Number(quiz.totalMarks) || 0;
+    const score = Math.round((correct / quiz.questions.length) * total * 100) / 100;
+    return { score, total, questions: checked };
+}
+
+/** Admins can open any report; everyone else only their own. */
+async function ownsReport(req, report) {
+    if (req.user?.role === "admin") {
+        return true;
+    }
+    if (report.userId) {
+        return String(report.userId) === String(req.user?.id);
+    }
+    const me = await UserQuiz.findById(req.user?.id).select("name").lean();
+    return Boolean(me) && report.username === me.name;
+}
+
 export async function getReports(req, res) {
     logger.info("Fetching all reports");
     try {
@@ -66,30 +114,42 @@ export const unlockThemesForLevel = (user) => {
 };
 
 export async function createReport(req, res) {
-    logger.info(`Creating report for user ${req.body.username}`);
+    const userId = req.user?.id;
+    logger.info(`Creating report for user ${userId}`);
     try {
-        const { username, quizName, score, total, questions, quizCategory, quizId: rawQuizId } = req.body;
-        const userId = req.user?.id; // Get user ID from JWT token
+        // The report and its XP belong to the signed-in user, whatever name the body carries.
+        const { quizName, questions, quizCategory, quizId: rawQuizId } = req.body;
+        let { score, total } = req.body;
 
-        if (!username || !quizName || !questions || questions.length === 0) {
+        if (!quizName || !Array.isArray(questions) || questions.length === 0) {
             logger.warn("Missing required fields for report creation");
             const errors = {};
-            if (!username) errors.username = "Username is required";
             if (!quizName) errors.quizName = "Quiz name is required";
-            if (!questions || questions.length === 0) errors.questions = "Questions are required";
+            if (!Array.isArray(questions) || questions.length === 0) errors.questions = "Questions are required";
             return sendValidationError(res, errors);
         }
+
+        const user = mongoose.Types.ObjectId.isValid(userId) ? await UserQuiz.findById(userId) : null;
+        if (!user) {
+            logger.error(`User not found for report - userId: ${userId}`);
+            return sendNotFound(res, "User");
+        }
+        const username = user.name;
 
         let resolvedCategory = typeof quizCategory === "string" ? quizCategory.trim() : "";
         let quizObjectId = null;
         let sessionDifficulty =
             ["easy", "medium", "hard"].includes(req.body.difficulty) ? req.body.difficulty : undefined;
         let questionsForReport = questions;
+        let gradingQuiz = null;
 
         if (rawQuizId && mongoose.Types.ObjectId.isValid(rawQuizId)) {
             quizObjectId = rawQuizId;
-            const qz = await Quiz.findById(rawQuizId).select("category questions.question questions.difficulty").lean();
+            const qz = await Quiz.findById(rawQuizId)
+                .select("category totalMarks questions.question questions.difficulty questions.correctAnswer questions.options")
+                .lean();
             if (qz) {
+                gradingQuiz = qz;
                 if (!resolvedCategory && qz.category?.trim()) {
                     resolvedCategory = qz.category.trim();
                 }
@@ -122,8 +182,20 @@ export async function createReport(req, res) {
             }
         }
 
+        // Grade on the server from the stored answers. A quiz the server can't see keeps the
+        // submitted score, clamped to its total.
+        const graded = gradeAgainstQuiz(gradingQuiz, questionsForReport);
+        if (graded) {
+            ({ score, total } = graded);
+            questionsForReport = graded.questions;
+        } else {
+            total = Number(total) > 0 ? Number(total) : questions.length;
+            score = Math.min(Math.max(Number(score) || 0, 0), total);
+        }
+
         const report = new Report({
             username,
+            userId: user._id,
             quizName,
             score,
             total,
@@ -133,43 +205,6 @@ export async function createReport(req, res) {
             ...(sessionDifficulty ? { difficulty: sessionDifficulty } : {}),
         });
         await report.save();
-
-        // ✅ Use user ID from JWT token first, fallback to username lookup
-        let user;
-        if (userId) {
-            // Validate ObjectId format
-            if (mongoose.Types.ObjectId.isValid(userId)) {
-                user = await UserQuiz.findById(userId);
-            } else {
-                logger.error(`Invalid user ID format: ${userId}`);
-            }
-        }
-
-        // Fallback to username lookup if user not found by ID
-        if (!user) {
-            // Try different name matching strategies for Google OAuth users
-            user = await UserQuiz.findOne({ name: username });
-
-            if (!user) {
-                // Try case-insensitive search
-                // SECURITY: Escape special regex characters to prevent ReDoS attacks
-                const escapedUsername = username.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-                user = await UserQuiz.findOne({
-                    name: { $regex: new RegExp(`^${escapedUsername}$`, "i") }
-                });
-            }
-
-            if (!user) {
-                // Try trimmed version
-                user = await UserQuiz.findOne({ name: username.trim() });
-            }
-
-        }
-
-        if (!user) {
-            logger.error(`User not found - userId: ${userId}, username: ${username}`);
-            return sendNotFound(res, "User");
-        }
 
         // ✅ Ensure totalXP field exists for all users (especially Google OAuth users)
         if (typeof user.totalXP === "undefined" || user.totalXP === null) {
@@ -348,8 +383,14 @@ export async function createReport(req, res) {
 export const getReportsUser = async (req, res) => {
     logger.info(`Fetching reports for user ${req.query.username || "all users"}`);
     try {
-        const username = req.query.username;
-        const reports = await Report.find(username ? { username } : {}).lean();
+        let username = req.query.username;
+        let filter = username ? { username } : {};
+        if (req.user?.role !== "admin") {
+            const me = await UserQuiz.findById(req.user?.id).select("name").lean();
+            username = me?.name;
+            filter = { $or: [{ userId: req.user?.id }, { userId: null, username }] };
+        }
+        const reports = await Report.find(filter).lean();
         logger.info(`Successfully fetched ${reports.length} reports for user ${username || "all users"}`);
 
         // Set cache-control headers to prevent browser caching and ensure fresh data
@@ -375,8 +416,8 @@ export const getReportsUserID = async (req, res) => {
         const { id } = req.params;
         const report = await Report.findById(id);
 
-        if (!report) {
-            logger.warn(`Report not found: ${id}`);
+        if (!report || !(await ownsReport(req, report))) {
+            logger.warn(`Report not found or not owned: ${id}`);
             return sendNotFound(res, "Report");
         }
 
@@ -400,8 +441,8 @@ export const deleteReport = async (req, res) => {
 
         const reportItem = await Report.findById(id);
 
-        if (!reportItem) {
-            logger.warn(`Report not found for deletion with ID: ${id}`);
+        if (!reportItem || !(await ownsReport(req, reportItem))) {
+            logger.warn(`Report not found or not owned, for deletion with ID: ${id}`);
             return sendNotFound(res, "Report");
         }
 

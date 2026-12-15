@@ -43,6 +43,11 @@ jest.mock("../../middleware/auth.js", () => ({
 
 const app = express();
 app.use(express.json());
+// The real routes run verifyToken first, which sets req.user.
+app.use((req, _res, next) => {
+    req.user = { id: "60c72b9f9b1d8c001f8e4a3a" };
+    next();
+});
 app.post("/api/ai/generate-questions/:id", generateQuizQuestions);
 app.post("/api/ai/generate-adaptive", generateAdaptiveQuestions);
 
@@ -114,6 +119,7 @@ describe("AI Question Controller", () => {
             const mockQuiz = {
                 _id: "60c72b9f9b1d8c001f8e4a3a",
                 title: "Test Quiz",
+                createdBy: { _id: "60c72b9f9b1d8c001f8e4a3a" },
                 questions: []
             };
 
@@ -134,6 +140,27 @@ describe("AI Question Controller", () => {
         });
         });
 
+    });
+
+    describe("generateQuizQuestions access", () => {
+        it("hides another user's quiz", async () => {
+            Quiz.findById.mockResolvedValue({ _id: "60c72b9f9b1d8c001f8e4a3b", createdBy: { _id: "someone-else" }, questions: [] });
+
+            const res = await request(app)
+                .post("/api/ai/generate-questions/60c72b9f9b1d8c001f8e4a3b")
+                .send({ topic: "JavaScript", numQuestions: 5 });
+
+            expect(res.statusCode).toBe(404);
+        });
+
+        it("refuses more questions than the cap", async () => {
+            const res = await request(app)
+                .post("/api/ai/generate-questions/60c72b9f9b1d8c001f8e4a3a")
+                .send({ topic: "JavaScript", numQuestions: 500 });
+
+            expect(res.statusCode).toBe(400);
+            expect(Quiz.findById).not.toHaveBeenCalled();
+        });
     });
 
     describe("generateAdaptiveQuestions", () => {

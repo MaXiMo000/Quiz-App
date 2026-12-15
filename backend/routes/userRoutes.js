@@ -1,7 +1,7 @@
 import express from "express";
 import { registerUser, loginUser, getAllUsers, updateUserRole, updateUserTheme, logoutUser, saveCustomTheme, getCustomThemes, deleteCustomTheme, bookmarkQuiz, removeBookmark, getBookmarkedQuizzes, getUserProfile, updateUserProfile, updateUserPreferences, updatePrivacySettings, changePassword, deleteAccount } from "../controllers/userController.js";
 import { getStreakAndGoals, updateDailyGoals, updateDailyActivity } from "../controllers/streakController.js";
-import { verifyToken } from "../middleware/auth.js";
+import { verifyToken, requireAdmin, requireSelfOrAdmin } from "../middleware/auth.js";
 import { roleUpdateLimiter } from "../middleware/rateLimiting.js";
 import mongoose from "mongoose";
 import { validate, registerSchema, loginSchema } from "../middleware/validation.js";
@@ -221,7 +221,7 @@ router.get(
     }
 );
 
-router.get("/", verifyToken, cache, getAllUsers); // Protected route
+router.get("/", verifyToken, requireAdmin, cache, getAllUsers);
 
 // 🔒 SECURITY: New endpoint to get current user data securely
 // IMPORTANT: This must come BEFORE /:id route to avoid "me" being treated as an ID
@@ -316,13 +316,13 @@ router.put("/password", verifyToken, changePassword);
 router.delete("/account", verifyToken, deleteAccount);
 
 router.patch("/update-role", roleUpdateLimiter, verifyToken, clearCacheByPattern("/api/users"), updateUserRole);
-router.post("/:id/theme", verifyToken, clearCacheByPattern("/api/users"), updateUserTheme);
-router.post("/:id/custom-theme", verifyToken, clearCacheByPattern("/api/users"), saveCustomTheme);
-router.get("/:id/custom-themes", verifyToken, getCustomThemes);
-router.delete("/:id/custom-theme", verifyToken, clearCacheByPattern("/api/users"), deleteCustomTheme);
+router.post("/:id/theme", verifyToken, requireSelfOrAdmin("id"), clearCacheByPattern("/api/users"), updateUserTheme);
+router.post("/:id/custom-theme", verifyToken, requireSelfOrAdmin("id"), clearCacheByPattern("/api/users"), saveCustomTheme);
+router.get("/:id/custom-themes", verifyToken, requireSelfOrAdmin("id"), getCustomThemes);
+router.delete("/:id/custom-theme", verifyToken, requireSelfOrAdmin("id"), clearCacheByPattern("/api/users"), deleteCustomTheme);
 
 // This catch-all route MUST come last to avoid matching specific routes like /bookmarks, /me, /streak, etc.
-router.get("/:id", verifyToken, cache, async (req, res) => {
+router.get("/:id", verifyToken, requireSelfOrAdmin("id"), cache, async (req, res) => {
     try {
         const user = await UserQuiz.findById(req.params.id).select("-password");
         if (!user) {
