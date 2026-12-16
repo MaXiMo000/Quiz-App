@@ -52,6 +52,8 @@ async function resolveDifficultyForStandardGenerate(reqBody, userId, quiz) {
     };
 }
 
+const MAX_GENERATED_QUESTIONS = 20;
+
 // ✅ General MCQ Generator
 export const generateQuizQuestions = async (req, res) => {
     logger.info(
@@ -75,6 +77,11 @@ export const generateQuizQuestions = async (req, res) => {
             return sendValidationError(res, { id: "Invalid quiz ID" }, "Invalid quiz ID");
         }
 
+        const count = Number(numQuestions);
+        if (!Number.isInteger(count) || count < 1 || count > MAX_GENERATED_QUESTIONS) {
+            return sendValidationError(res, { numQuestions: `Choose 1 to ${MAX_GENERATED_QUESTIONS} questions` }, "Invalid number of questions");
+        }
+
         const quiz = await Quiz.findById(id);
         if (!quiz) {
             logger.warn(`Quiz not found: ${id} for AI question generation`);
@@ -82,6 +89,12 @@ export const generateQuizQuestions = async (req, res) => {
         }
 
         const userId = req.user?.id;
+        // Only the quiz's creator, or an admin, may add questions to it. Admin quizzes have no creator id.
+        const ownerId = quiz.createdBy?._id;
+        if (req.user?.role !== "admin" && (!ownerId || String(ownerId) !== String(userId))) {
+            logger.warn({ message: "Blocked AI generation on another user's quiz", userId, quizId: id });
+            return sendNotFound(res, "Quiz");
+        }
         const resolvedDiff = await resolveDifficultyForStandardGenerate(req.body, userId, quiz);
         const difficulty = resolvedDiff.difficulty;
 

@@ -8,7 +8,8 @@ import {
     deleteTest,
     deleteQuestion
 } from "../controllers/writtenTestController.js";
-import { verifyToken } from "../middleware/auth.js";
+import { verifyToken, requireAdmin } from "../middleware/auth.js";
+import { aiLimiter } from "../middleware/rateLimiting.js";
 import cache, { clearCacheByPattern } from "../middleware/cache.js";
 
 const router = express.Router();
@@ -17,14 +18,14 @@ router.get("/", verifyToken, cache, getWrittenTests);
 
 router.get("/:id", verifyToken, cache, getTestById);
 
-router.delete("/delete/Test", verifyToken, clearCacheByPattern("/api/written-tests"), deleteTest);
+router.delete("/delete/Test", verifyToken, requireAdmin, clearCacheByPattern("/api/written-tests"), deleteTest);
 
-router.post("/create", verifyToken, clearCacheByPattern("/api/written-tests"), createWrittenTest);
+router.post("/create", verifyToken, requireAdmin, clearCacheByPattern("/api/written-tests"), createWrittenTest);
 
-router.post("/:testId/add-question", verifyToken, clearCacheByPattern("/api/written-tests"), addQuestionToTest);
+router.post("/:testId/add-question", verifyToken, requireAdmin, clearCacheByPattern("/api/written-tests"), addQuestionToTest);
 
-router.post("/score-answer", verifyToken, clearCacheByPattern("/api/written-tests"), scoreWrittenAnswer);
+router.post("/score-answer", verifyToken, aiLimiter, clearCacheByPattern("/api/written-tests"), scoreWrittenAnswer);
 
-router.delete("/:id/questions/:questionIndex", verifyToken, clearCacheByPattern("/api/written-tests"), deleteQuestion);
+router.delete("/:id/questions/:questionIndex", verifyToken, requireAdmin, clearCacheByPattern("/api/written-tests"), deleteQuestion);
 
 export default router;

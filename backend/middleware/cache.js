@@ -51,6 +51,18 @@ const GLOBAL_ENDPOINTS = [
 ];
 
 /**
+ * Global endpoints return the same body to every caller, so one cache entry is
+ * shared. Every other response for a signed-in caller is cached under their id:
+ * a route missing from both lists fails safe instead of leaking one user's data
+ * to the next.
+ */
+const isGlobalEndpoint = (url) => {
+  const urlPath = url.split("?")[0];
+  const normalizedPath = urlPath.startsWith("/api/") ? urlPath.slice(4) : urlPath;
+  return GLOBAL_ENDPOINTS.some((pattern) => normalizedPath === pattern || normalizedPath.startsWith(pattern + "/"));
+};
+
+/**
  * Check if an endpoint requires user-specific caching
  */
 const isUserSpecificEndpoint = (url) => {
@@ -113,7 +125,7 @@ const cache = async (req, res, next) => {
 
     // For user-specific endpoints, include user ID in cache key
     // This ensures each user gets their own cached results
-    if (req.user && req.user.id && isUserSpecificEndpoint(req.originalUrl)) {
+    if (req.user && req.user.id && !isGlobalEndpoint(req.originalUrl)) {
       // IMPORTANT: First, check and clear old cache entries without user ID
       // This prevents stale data from being served to wrong users
       const oldKey = req.originalUrl;

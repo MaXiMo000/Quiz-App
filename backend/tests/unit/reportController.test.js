@@ -1,4 +1,4 @@
-import { createReport, getReports, getReportsUser, getReportsUserID } from "../../controllers/reportController.js";
+import { createReport, getReports, getReportsUser, getReportsUserID, gradeAgainstQuiz } from "../../controllers/reportController.js";
 import Report from "../../models/Report.js";
 import UserQuiz from "../../models/User.js";
 import XPLog from "../../models/XPLog.js";
@@ -221,6 +221,7 @@ describe("Report Controller", () => {
             questions: []
         });
 
+        mongoose.Types.ObjectId.isValid = jest.fn().mockReturnValue(true);
         // Mock the Report save method to throw an error
         Report.prototype.save = jest.fn().mockRejectedValue(new Error("Database error"));
 
@@ -257,7 +258,8 @@ describe("Report Controller", () => {
   });
 
   describe("getReportsUser", () => {
-    it("should return reports for specific user", async () => {
+    it("lets an admin read any user's reports by name", async () => {
+      req.user = { id: "userId", role: "admin" };
       req.query = { username: "testuser" };
       const mockReports = [
         { _id: "1", username: "testuser", quizName: "Quiz 1" },
@@ -273,7 +275,8 @@ describe("Report Controller", () => {
       expect(res.json).toHaveBeenCalledWith(ok(mockReports));
     });
 
-    it("should return all reports when no username provided", async () => {
+    it("lets an admin read every report", async () => {
+      req.user = { id: "userId", role: "admin" };
       req.query = {};
       const mockReports = [
         { _id: "1", username: "user1", quizName: "Quiz 1" },
@@ -289,7 +292,23 @@ describe("Report Controller", () => {
       expect(res.json).toHaveBeenCalledWith(ok(mockReports));
     });
 
+    it("gives a member only their own reports, whatever name they ask for", async () => {
+      req.user = { id: "507f1f77bcf86cd799439011", role: "user" };
+      req.query = { username: "someone-else" };
+      UserQuiz.findById.mockReturnValue({
+        select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue({ name: "me" }) }),
+      });
+      Report.find.mockReturnValue({ lean: jest.fn().mockResolvedValue([]) });
+
+      await getReportsUser(req, res);
+
+      expect(Report.find).toHaveBeenCalledWith({
+        $or: [{ userId: "507f1f77bcf86cd799439011" }, { userId: null, username: "me" }],
+      });
+    });
+
     it("should handle database errors", async () => {
+      req.user = { id: "userId", role: "admin" };
       req.query = { username: "testuser" };
       Report.find.mockReturnValue({
         lean: jest.fn().mockRejectedValue(new Error("Database error"))
@@ -304,10 +323,11 @@ describe("Report Controller", () => {
   });
 
   describe("getReportsUserID", () => {
-    it("should return report by ID successfully", async () => {
+    it("returns the caller's own report", async () => {
       req.params = { id: "reportId123" };
       const mockReport = {
         _id: "reportId123",
+        userId: "userId",
         username: "testuser",
         quizName: "Test Quiz",
         score: 10,
@@ -319,6 +339,15 @@ describe("Report Controller", () => {
 
       expect(Report.findById).toHaveBeenCalledWith("reportId123");
       expect(res.json).toHaveBeenCalledWith(ok(mockReport));
+    });
+
+    it("hides another user's report as not found", async () => {
+      req.params = { id: "reportId123" };
+      Report.findById.mockResolvedValue({ _id: "reportId123", userId: "someone-else", username: "x" });
+
+      await getReportsUserID(req, res);
+
+      expect(res.status).toHaveBeenCalledWith(404);
     });
 
     it("should handle report not found", async () => {
@@ -340,6 +369,86 @@ describe("Report Controller", () => {
       // throw keeps this meaningful instead of asserting a body that is
       // never written.
       expect(res.json).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("gradeAgainstQuiz", () => {
+    const quiz = {
+      totalMarks: 10,
+      questions: [
+        { question: "2+2", correctAnswer: "C", options: ["1", "2", "4", "5"] },
+        { question: "3+3", correctAnswer: "A", options: ["6", "7", "8", "9"] },
+      ],
+    };
+
+    it("scores from the stored answers with the quiz page's formula", () => {
+      expect(gradeAgainstQuiz(quiz, [{ questionText: "2+2", userAnswer: "C" }, { questionText: "3+3", userAnswer: "A" }]).score).toBe(10);
+      expect(gradeAgainstQuiz(quiz, [{ questionText: "2+2", userAnswer: "C" }, { questionText: "3+3", userAnswer: "B" }]).score).toBe(5);
+    });
+
+    it("counts a repeated question once", () => {
+      const repeated = Array.from({ length: 5 }, () => ({ questionText: "2+2", userAnswer: "C" }));
+      expect(gradeAgainstQuiz(quiz, repeated).score).toBe(5);
+    });
+
+    it("ignores the answer key the browser sends", () => {
+      const result = gradeAgainstQuiz(quiz, [{ questionText: " 2+2 ", userAnswer: "A", correctAnswer: "A", correctAnswerText: "1" }]);
+      expect(result.score).toBe(0);
+      expect(result.questions[0]).toMatchObject({ correctAnswer: "C", correctAnswerText: "4" });
+    });
+
+    it("returns null when there is nothing to grade against", () => {
+      expect(gradeAgainstQuiz(null, [])).toBeNull();
+      expect(gradeAgainstQuiz({ questions: [] }, [])).toBeNull();
+    });
+  });
+
+  describe("createReport ownership", () => {
+    const member = () => ({
+      _id: "userId", name: "Real Name", xp: 0, totalXP: 0, level: 1, badges: [],
+      unlockedThemes: [], lastQuizDate: null, save: jest.fn().mockResolvedValue(true),
+    });
+
+    beforeEach(() => {
+      mongoose.Types.ObjectId.isValid = jest.fn().mockReturnValue(true);
+      req.user = { id: "userId" };
+      Report.prototype.save = jest.fn().mockResolvedValue({});
+      XPLog.prototype.save = jest.fn().mockResolvedValue({});
+    });
+
+    it("files the report under the signed-in user and clamps a score it can't check", async () => {
+      UserQuiz.findById.mockResolvedValue(member());
+      req.body = {
+        username: "someone-else", quizName: "Q", score: 999, total: 10,
+        questions: [{ questionText: "2+2", options: ["1", "2", "4", "5"], userAnswer: "C", userAnswerText: "4", correctAnswer: "C", correctAnswerText: "4", answerTime: 5 }],
+      };
+
+      await createReport(req, res);
+
+      expect(Report).toHaveBeenCalledWith(expect.objectContaining({ username: "Real Name", userId: "userId", score: 10, total: 10 }));
+    });
+
+    it("replaces the submitted score with the server's grade when the quiz is known", async () => {
+      UserQuiz.findById.mockResolvedValue(member());
+      Quiz.findById = jest.fn().mockReturnValue({
+        select: jest.fn().mockReturnValue({
+          lean: jest.fn().mockResolvedValue({
+            totalMarks: 4,
+            questions: [{ question: "2+2", correctAnswer: "C", options: ["1", "2", "4", "5"] }, { question: "3+3", correctAnswer: "A", options: ["6", "7", "8", "9"] }],
+          }),
+        }),
+      });
+      req.body = {
+        quizName: "Q", quizId: "507f1f77bcf86cd799439012", score: 4, total: 4,
+        questions: [
+          { questionText: "2+2", options: ["1", "2", "4", "5"], userAnswer: "C", userAnswerText: "4", correctAnswer: "C", correctAnswerText: "4", answerTime: 5 },
+          { questionText: "3+3", options: ["6", "7", "8", "9"], userAnswer: "B", userAnswerText: "7", correctAnswer: "B", correctAnswerText: "7", answerTime: 5 },
+        ],
+      };
+
+      await createReport(req, res);
+
+      expect(Report).toHaveBeenCalledWith(expect.objectContaining({ score: 2, total: 4 }));
     });
   });
 });

@@ -359,7 +359,7 @@ export const loginUser = async (req, res) => {
 export const getAllUsers = async (req, res) => {
     logger.info("Fetching all users");
     try {
-        const users = await UserQuiz.find();
+        const users = await UserQuiz.find().select("-password -lastLoginIP -loginIPHistory");
         logger.info(`Successfully fetched ${users.length} users`);
         return sendSuccess(res, users, "Users fetched successfully");
     } catch (error) {
@@ -372,6 +372,14 @@ export const updateUserRole = async (req, res) => {
     logger.info(`Updating role for user ${req.body.userId} to ${req.body.role}`);
     try {
         const { userId, role } = req.body;
+        if (!["user", "premium", "admin"].includes(role)) {
+            return sendValidationError(res, { role: "Unknown role" }, "Unknown role");
+        }
+        // Members may only switch their own plan between user and premium; everything else is an admin action.
+        if (req.user.role !== "admin" && (String(userId) !== String(req.user.id) || role === "admin")) {
+            logger.warn({ message: "Blocked role change", userId: req.user.id, target: userId, role });
+            return sendError(res, "Access denied.", 403);
+        }
         const user = await UserQuiz.findById(userId);
 
         if (!user) {
